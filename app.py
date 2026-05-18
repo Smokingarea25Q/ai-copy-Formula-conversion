@@ -34,6 +34,26 @@ def is_structural_line(line: str) -> bool:
     return bool(LIST_ITEM.match(line) or STRUCTURAL_LINE.match(line))
 
 
+def collapse_inline_match(match: re.Match) -> str:
+    content = re.sub(r"\s*\n\s*", " ", match.group(1)).strip()
+    return f"${content}$"
+
+
+def collapse_inline_math_newlines(text: str) -> str:
+    parts: list[str] = []
+    last_index = 0
+
+    for match in BLOCK_MATH.finditer(text):
+        before = text[last_index : match.start()]
+        parts.append(INLINE_MATH.sub(collapse_inline_match, before))
+        parts.append(match.group(0))
+        last_index = match.end()
+
+    tail = text[last_index:]
+    parts.append(INLINE_MATH.sub(collapse_inline_match, tail))
+    return "".join(parts)
+
+
 def preserve_source_paragraphs(text: str) -> str:
     lines = text.split("\n")
     output: list[str] = []
@@ -80,6 +100,7 @@ def normalize_markdown(text: str, preserve_breaks: bool = True) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         return "# Converted Document\n\n"
+    text = collapse_inline_math_newlines(text)
     if preserve_breaks:
         text = preserve_source_paragraphs(text)
     return text + "\n"
