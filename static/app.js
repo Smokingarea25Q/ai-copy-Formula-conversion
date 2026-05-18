@@ -1,0 +1,414 @@
+const sourceText = document.querySelector("#sourceText");
+const convertBtn = document.querySelector("#convertBtn");
+const clearBtn = document.querySelector("#clearBtn");
+const sampleBtn = document.querySelector("#sampleBtn");
+const preserveBreaks = document.querySelector("#preserveBreaks");
+const inlineCount = document.querySelector("#inlineCount");
+const blockCount = document.querySelector("#blockCount");
+const statusText = document.querySelector("#status");
+
+const sample = `下面是一段从 AI 复制来的内容：
+
+当函数 $f(x)=ax^2+bx+c$ 时，它的判别式为 $\\Delta=b^2-4ac$。
+
+如果 $a\\ne 0$，方程的两个根是：
+
+$$
+x=\\frac{-b\\pm\\sqrt{b^2-4ac}}{2a}
+$$
+
+把这段内容导出为 Word 后，上面的数学内容会变成可编辑公式。`;
+
+let analyzeTimer = null;
+const BLOCK_TAGS = new Set([
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "BLOCKQUOTE",
+  "DIV",
+  "FIGURE",
+  "FOOTER",
+  "H1",
+  "H2",
+  "H3",
+  "H4",
+  "H5",
+  "H6",
+  "HEADER",
+  "HR",
+  "LI",
+  "MAIN",
+  "NAV",
+  "OL",
+  "P",
+  "PRE",
+  "SECTION",
+  "TABLE",
+  "UL",
+]);
+
+function setStatus(message, isError = false) {
+  statusText.textContent = message;
+  statusText.classList.toggle("error", isError);
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function analyze() {
+  const response = await fetch("/api/analyze", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: sourceText.value }),
+  });
+  const result = await response.json();
+  if (!result.ok) {
+    return;
+  }
+  inlineCount.textContent = result.math.inline;
+  blockCount.textContent = result.math.block;
+}
+
+function scheduleAnalyze() {
+  window.clearTimeout(analyzeTimer);
+  analyzeTimer = window.setTimeout(analyze, 160);
+}
+
+function normalizeInlineText(text) {
+  return text.replace(/\u00a0/g, " ").replace(/[ \t\r\n]+/g, " ");
+}
+
+function trimBlock(text) {
+  return text
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function getDirectText(node) {
+  return Array.from(node.childNodes)
+    .filter((child) => child.nodeType === Node.TEXT_NODE)
+    .map((child) => child.nodeValue)
+    .join("");
+}
+
+function getMathFromElement(element) {
+  const tag = element.tagName;
+  const latex =
+    element.getAttribute("data-latex") ||
+    element.getAttribute("data-tex") ||
+    element.getAttribute("aria-label");
+
+  if (latex && /[\\^_{}=]/.test(latex)) {
+    return `$${latex.trim().replace(/^\$+|\$+$/g, "")}$`;
+  }
+
+  if (tag === "MATH") {
+    const annotation = element.querySelector('annotation[encoding*="tex" i]');
+    const mathText = annotation?.textContent || element.textContent;
+    if (mathText.trim()) {
+      return `$${mathText.trim().replace(/^\$+|\$+$/g, "")}$`;
+    }
+  }
+
+  const annotation = element.querySelector?.('annotation[encoding*="tex" i]');
+  if (annotation?.textContent.trim()) {
+    return `$${annotation.textContent.trim().replace(/^\$+|\$+$/g, "")}$`;
+  }
+
+  return "";
+}
+
+function inlineToMarkdown(node) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return normalizeInlineText(node.nodeValue || "");
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return "";
+  }
+
+  const element = node;
+  const tag = element.tagName;
+
+  if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") {
+    return "";
+  }
+  if (element.classList.contains("katex-html")) {
+    return "";
+  }
+
+  const math = getMathFromElement(element);
+  if (math) {
+    return math;
+  }
+
+  if (tag === "BR") {
+    return "\n";
+  }
+  if (tag === "IMG") {
+    return element.getAttribute("alt") || "";
+  }
+
+  const content = Array.from(element.childNodes).map(inlineToMarkdown).join("");
+  const trimmed = content.trim();
+
+  if (!trimmed) {
+    return "";
+  }
+  if (tag === "CODE" && element.closest("pre") === null) {
+    return `\`${trimmed.replace(/`/g, "\\`")}\``;
+  }
+  if (tag === "STRONG" || tag === "B") {
+    return `**${trimmed}**`;
+  }
+  if (tag === "EM" || tag === "I") {
+    return `*${trimmed}*`;
+  }
+  if (tag === "A") {
+    const href = element.getAttribute("href");
+    return href ? `[${trimmed}](${href})` : trimmed;
+  }
+
+  return content;
+}
+
+function childrenToBlocks(element) {
+  const blocks = [];
+  let inlineBuffer = "";
+
+  for (const child of element.childNodes) {
+    if (child.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has(child.tagName)) {
+      const inlineText = trimBlock(inlineBuffer);
+      if (inlineText) {
+        blocks.push(inlineText);
+      }
+      inlineBuffer = "";
+
+      const blockText = htmlNodeToMarkdown(child);
+      if (blockText) {
+        blocks.push(blockText);
+      }
+    } else {
+      inlineBuffer += inlineToMarkdown(child);
+    }
+  }
+
+  const inlineText = trimBlock(inlineBuffer);
+  if (inlineText) {
+    blocks.push(inlineText);
+  }
+
+  return blocks;
+}
+
+function listItemToMarkdown(item, marker) {
+  const nestedLists = [];
+  let inlineText = "";
+
+  for (const child of item.childNodes) {
+    if (
+      child.nodeType === Node.ELEMENT_NODE &&
+      (child.tagName === "UL" || child.tagName === "OL")
+    ) {
+      const nested = htmlNodeToMarkdown(child)
+        .split("\n")
+        .map((line) => `  ${line}`)
+        .join("\n");
+      if (nested.trim()) {
+        nestedLists.push(nested);
+      }
+    } else if (child.nodeType === Node.ELEMENT_NODE && BLOCK_TAGS.has(child.tagName)) {
+      const blockText = htmlNodeToMarkdown(child);
+      if (blockText) {
+        inlineText += ` ${blockText}`;
+      }
+    } else {
+      inlineText += inlineToMarkdown(child);
+    }
+  }
+
+  const firstLine = `${marker} ${trimBlock(inlineText)}`;
+  return [firstLine, ...nestedLists].filter(Boolean).join("\n");
+}
+
+function tableToMarkdown(table) {
+  const rows = Array.from(table.querySelectorAll("tr")).map((row) =>
+    Array.from(row.children)
+      .filter((cell) => cell.tagName === "TH" || cell.tagName === "TD")
+      .map((cell) => trimBlock(childrenToBlocks(cell).join(" ")).replace(/\|/g, "\\|"))
+  );
+
+  if (!rows.length) {
+    return "";
+  }
+
+  const width = Math.max(...rows.map((row) => row.length));
+  const normalizedRows = rows.map((row) => {
+    const copy = [...row];
+    while (copy.length < width) {
+      copy.push("");
+    }
+    return copy;
+  });
+  const header = normalizedRows[0];
+  const divider = Array.from({ length: width }, () => "---");
+  const body = normalizedRows.slice(1);
+  return [header, divider, ...body].map((row) => `| ${row.join(" | ")} |`).join("\n");
+}
+
+function htmlNodeToMarkdown(node) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return trimBlock(inlineToMarkdown(node));
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return "";
+  }
+
+  const element = node;
+  const tag = element.tagName;
+
+  if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") {
+    return "";
+  }
+  if (tag === "HR") {
+    return "---";
+  }
+  if (/^H[1-6]$/.test(tag)) {
+    return `${"#".repeat(Number(tag.slice(1)))} ${trimBlock(inlineToMarkdown(element))}`;
+  }
+  if (tag === "P") {
+    return trimBlock(inlineToMarkdown(element));
+  }
+  if (tag === "PRE") {
+    const code = element.textContent.replace(/\n+$/g, "");
+    return `\`\`\`\n${code}\n\`\`\``;
+  }
+  if (tag === "BLOCKQUOTE") {
+    return childrenToBlocks(element)
+      .join("\n\n")
+      .split("\n")
+      .map((line) => (line ? `> ${line}` : ">"))
+      .join("\n");
+  }
+  if (tag === "UL" || tag === "OL") {
+    return Array.from(element.children)
+      .filter((child) => child.tagName === "LI")
+      .map((item, index) => listItemToMarkdown(item, tag === "OL" ? `${index + 1}.` : "-"))
+      .join("\n");
+  }
+  if (tag === "TABLE") {
+    return tableToMarkdown(element);
+  }
+  if (tag === "BR") {
+    return "\n";
+  }
+
+  const math = getMathFromElement(element);
+  if (math) {
+    return math;
+  }
+
+  if (BLOCK_TAGS.has(tag)) {
+    return childrenToBlocks(element).join("\n\n");
+  }
+
+  return trimBlock(inlineToMarkdown(element));
+}
+
+function htmlToMarkdown(html) {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  return childrenToBlocks(doc.body)
+    .join("\n\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function insertAtCursor(textarea, text) {
+  const start = textarea.selectionStart;
+  const end = textarea.selectionEnd;
+  const before = textarea.value.slice(0, start);
+  const after = textarea.value.slice(end);
+  const separatorBefore = before && !before.endsWith("\n") ? "\n" : "";
+  const separatorAfter = after && !text.endsWith("\n") ? "\n" : "";
+  const insertion = `${separatorBefore}${text}${separatorAfter}`;
+  textarea.value = `${before}${insertion}${after}`;
+  const cursor = before.length + insertion.length;
+  textarea.setSelectionRange(cursor, cursor);
+}
+
+function handlePaste(event) {
+  const html = event.clipboardData?.getData("text/html");
+  if (!html) {
+    return;
+  }
+
+  const converted = htmlToMarkdown(html);
+  const plainText = event.clipboardData?.getData("text/plain") || "";
+  if (!converted || converted.trim() === plainText.trim()) {
+    return;
+  }
+
+  event.preventDefault();
+  insertAtCursor(sourceText, converted);
+  setStatus("已按网页原始段落粘贴");
+  analyze();
+}
+
+async function convert() {
+  const text = sourceText.value.trim();
+  if (!text) {
+    setStatus("请先粘贴需要转换的内容。", true);
+    return;
+  }
+
+  convertBtn.disabled = true;
+  setStatus("正在生成 Word 文档...");
+
+  try {
+    const response = await fetch("/api/convert", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, preserveBreaks: preserveBreaks.checked }),
+    });
+
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || "转换失败。");
+    }
+
+    const blob = await response.blob();
+    downloadBlob(blob, "ai-formulas-to-word.docx");
+    setStatus("已生成 ai-formulas-to-word.docx");
+  } catch (error) {
+    setStatus(error.message, true);
+  } finally {
+    convertBtn.disabled = false;
+  }
+}
+
+sourceText.addEventListener("input", scheduleAnalyze);
+sourceText.addEventListener("paste", handlePaste);
+convertBtn.addEventListener("click", convert);
+clearBtn.addEventListener("click", () => {
+  sourceText.value = "";
+  setStatus("");
+  analyze();
+  sourceText.focus();
+});
+sampleBtn.addEventListener("click", () => {
+  sourceText.value = sample;
+  setStatus("");
+  analyze();
+  sourceText.focus();
+});
+
+analyze();

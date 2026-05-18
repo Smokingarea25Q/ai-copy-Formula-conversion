@@ -16,6 +16,11 @@ PORT = 8765
 
 INLINE_MATH = re.compile(r"(?<!\\)\$(?!\$)(.+?)(?<!\\)\$", re.DOTALL)
 BLOCK_MATH = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL)
+FENCE_START = re.compile(r"^\s*(```|~~~)")
+LIST_ITEM = re.compile(r"^\s*(?:[-+*]\s+|\d+[.)]\s+)")
+STRUCTURAL_LINE = re.compile(
+    r"^\s*(?:#{1,6}\s+|>\s*|[-*_]{3,}\s*$| {4,}|\|.*\|\s*$|:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+$)"
+)
 
 
 def count_math(text: str) -> dict[str, int]:
@@ -25,14 +30,62 @@ def count_math(text: str) -> dict[str, int]:
     }
 
 
-def normalize_markdown(text: str) -> str:
+def is_structural_line(line: str) -> bool:
+    return bool(LIST_ITEM.match(line) or STRUCTURAL_LINE.match(line))
+
+
+def preserve_source_paragraphs(text: str) -> str:
+    lines = text.split("\n")
+    output: list[str] = []
+    in_fence = False
+    in_display_math = False
+
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        starts_fence = bool(FENCE_START.match(line))
+        if starts_fence:
+            in_fence = not in_fence
+
+        output.append(line)
+
+        if index == len(lines) - 1:
+            continue
+
+        next_line = lines[index + 1]
+        next_stripped = next_line.strip()
+
+        if stripped == "$$":
+            in_display_math = not in_display_math
+
+        if (
+            in_fence
+            or in_display_math
+            or not stripped
+            or not next_stripped
+            or starts_fence
+            or FENCE_START.match(next_line)
+            or stripped == "$$"
+            or next_stripped == "$$"
+            or is_structural_line(line)
+            or is_structural_line(next_line)
+        ):
+            continue
+
+        output.append("")
+
+    return "\n".join(output)
+
+
+def normalize_markdown(text: str, preserve_breaks: bool = True) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         return "# Converted Document\n\n"
+    if preserve_breaks:
+        text = preserve_source_paragraphs(text)
     return text + "\n"
 
 
-def convert_to_docx(markdown_text: str) -> bytes:
+def convert_to_docx(markdown_text: str, preserve_breaks: bool = True) -> bytes:
     if not shutil.which("pandoc"):
         raise RuntimeError("未找到 Pandoc。请先安装 Pandoc，或把 pandoc.exe 加入 PATH。")
 
@@ -40,7 +93,7 @@ def convert_to_docx(markdown_text: str) -> bytes:
         temp_path = Path(temp_dir)
         input_file = temp_path / "input.md"
         output_file = temp_path / "output.docx"
-        input_file.write_text(normalize_markdown(markdown_text), encoding="utf-8")
+        input_file.write_text(normalize_markdown(markdown_text, preserve_breaks), encoding="utf-8")
 
         command = [
             "pandoc",
@@ -113,11 +166,12 @@ class AppHandler(BaseHTTPRequestHandler):
         try:
             payload = self.read_json()
             text = str(payload.get("text", ""))
+            preserve_breaks = bool(payload.get("preserveBreaks", True))
             if not text.strip():
                 self.send_json({"ok": False, "error": "请先粘贴需要转换的内容。"}, status=400)
                 return
 
-            docx = convert_to_docx(text)
+            docx = convert_to_docx(text, preserve_breaks)
             filename = "ai-formulas-to-word.docx"
             self.send_response(200)
             self.send_header(
