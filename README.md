@@ -28,4 +28,3 @@
 pandoc --version
 ```
 
-当前电脑已经检测到 Pandoc 3.8.3，可以直接使用。
