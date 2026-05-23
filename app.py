@@ -1,6 +1,6 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 import json
 import mimetypes
 import re
@@ -21,6 +21,32 @@ LIST_ITEM = re.compile(r"^\s*(?:[-+*]\s+|\d+[.)]\s+)")
 STRUCTURAL_LINE = re.compile(
     r"^\s*(?:#{1,6}\s+|>\s*|[-*_]{3,}\s*$| {4,}|\|.*\|\s*$|:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+$)"
 )
+INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+RESERVED_FILENAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+}
+DEFAULT_FILENAME = "ai-formulas-to-word.docx"
 
 
 def count_math(text: str) -> dict[str, int]:
@@ -28,6 +54,29 @@ def count_math(text: str) -> dict[str, int]:
         "block": len(BLOCK_MATH.findall(text)),
         "inline": len(INLINE_MATH.findall(BLOCK_MATH.sub("", text))),
     }
+
+
+def sanitize_docx_filename(filename: str) -> str:
+    clean = INVALID_FILENAME_CHARS.sub("_", filename).strip().strip(".")
+    clean = re.sub(r"\s+", " ", clean)
+    if not clean:
+        clean = DEFAULT_FILENAME
+    if clean.lower().endswith(".docx"):
+        stem = clean[:-5].strip().strip(".")
+    else:
+        stem = clean
+    if not stem:
+        stem = DEFAULT_FILENAME[:-5]
+    if stem.upper() in RESERVED_FILENAMES:
+        stem = f"{stem}_document"
+    return f"{stem}.docx"
+
+
+def content_disposition_for(filename: str) -> str:
+    ascii_fallback = filename.encode("ascii", "ignore").decode("ascii") or DEFAULT_FILENAME
+    ascii_fallback = INVALID_FILENAME_CHARS.sub("_", ascii_fallback).replace('"', "_")
+    encoded = quote(filename)
+    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def is_structural_line(line: str) -> bool:
@@ -188,18 +237,19 @@ class AppHandler(BaseHTTPRequestHandler):
             payload = self.read_json()
             text = str(payload.get("text", ""))
             preserve_breaks = bool(payload.get("preserveBreaks", True))
+            filename = sanitize_docx_filename(str(payload.get("filename", "")))
             if not text.strip():
                 self.send_json({"ok": False, "error": "请先粘贴需要转换的内容。"}, status=400)
                 return
 
             docx = convert_to_docx(text, preserve_breaks)
-            filename = "ai-formulas-to-word.docx"
             self.send_response(200)
             self.send_header(
                 "Content-Type",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             )
-            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Content-Disposition", content_disposition_for(filename))
+            self.send_header("X-Download-Filename", quote(filename))
             self.send_header("Content-Length", str(len(docx)))
             self.end_headers()
             self.wfile.write(docx)

@@ -3,6 +3,7 @@ const convertBtn = document.querySelector("#convertBtn");
 const clearBtn = document.querySelector("#clearBtn");
 const sampleBtn = document.querySelector("#sampleBtn");
 const preserveBreaks = document.querySelector("#preserveBreaks");
+const filenameInput = document.querySelector("#filenameInput");
 const inlineCount = document.querySelector("#inlineCount");
 const blockCount = document.querySelector("#blockCount");
 const statusText = document.querySelector("#status");
@@ -46,6 +47,7 @@ const BLOCK_TAGS = new Set([
   "TABLE",
   "UL",
 ]);
+const DEFAULT_FILENAME = "ai-formulas-to-word.docx";
 
 function setStatus(message, isError = false) {
   statusText.textContent = message;
@@ -61,6 +63,49 @@ function downloadBlob(blob, filename) {
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+function sanitizeDocxFilename(filename) {
+  let clean = filename.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim().replace(/^\.+|\.+$/g, "");
+  clean = clean.replace(/\s+/g, " ");
+  if (!clean) {
+    clean = DEFAULT_FILENAME;
+  }
+
+  let stem = clean.toLowerCase().endsWith(".docx") ? clean.slice(0, -5).trim().replace(/^\.+|\.+$/g, "") : clean;
+  if (!stem) {
+    stem = DEFAULT_FILENAME.slice(0, -5);
+  }
+
+  const reserved = new Set([
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+  ]);
+  if (reserved.has(stem.toUpperCase())) {
+    stem = `${stem}_document`;
+  }
+
+  return `${stem}.docx`;
 }
 
 async function analyze() {
@@ -371,13 +416,15 @@ async function convert() {
   }
 
   convertBtn.disabled = true;
+  const filename = sanitizeDocxFilename(filenameInput.value);
+  filenameInput.value = filename;
   setStatus("正在生成 Word 文档...");
 
   try {
     const response = await fetch("/api/convert", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, preserveBreaks: preserveBreaks.checked }),
+      body: JSON.stringify({ text, preserveBreaks: preserveBreaks.checked, filename }),
     });
 
     if (!response.ok) {
@@ -386,8 +433,9 @@ async function convert() {
     }
 
     const blob = await response.blob();
-    downloadBlob(blob, "ai-formulas-to-word.docx");
-    setStatus("已生成 ai-formulas-to-word.docx");
+    const responseFilename = decodeURIComponent(response.headers.get("X-Download-Filename") || filename);
+    downloadBlob(blob, responseFilename);
+    setStatus(`已生成 ${responseFilename}`);
   } catch (error) {
     setStatus(error.message, true);
   } finally {

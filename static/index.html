@@ -20,6 +20,13 @@
         <label class="input-label" for="sourceText">粘贴内容</label>
         <textarea id="sourceText" spellcheck="false" placeholder="例如：二次方程 $ax^2+bx+c=0$ 的解为 $$x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}$$"></textarea>
 
+        <div class="file-options">
+          <label class="filename-field" for="filenameInput">
+            <span>输出文件名</span>
+            <input id="filenameInput" type="text" value="ai-formulas-to-word.docx" autocomplete="off">
+          </label>
+        </div>
+
         <div class="actions">
           <button id="convertBtn" class="primary-button" type="button">导出 Word 文档</button>
           <button id="clearBtn" class="ghost-button" type="button">清空</button>
@@ -60,6 +67,6 @@
       </aside>
     </main>
 
-    <script src="/static/app.js?v=2"></script>
+    <script src="/static/app.js?v=3"></script>
   </body>
 </html>
