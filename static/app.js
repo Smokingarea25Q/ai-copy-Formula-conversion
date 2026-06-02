@@ -4,6 +4,8 @@ const clearBtn = document.querySelector("#clearBtn");
 const sampleBtn = document.querySelector("#sampleBtn");
 const preserveBreaks = document.querySelector("#preserveBreaks");
 const filenameInput = document.querySelector("#filenameInput");
+const mdFileInput = document.querySelector("#mdFileInput");
+const fileDropZone = document.querySelector("#fileDropZone");
 const inlineCount = document.querySelector("#inlineCount");
 const blockCount = document.querySelector("#blockCount");
 const statusText = document.querySelector("#status");
@@ -48,6 +50,15 @@ const BLOCK_TAGS = new Set([
   "UL",
 ]);
 const DEFAULT_FILENAME = "ai-formulas-to-word.docx";
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg"]);
+const IMAGE_MIME_TYPES = {
+  gif: "image/gif",
+  jpeg: "image/jpeg",
+  jpg: "image/jpeg",
+  png: "image/png",
+  svg: "image/svg+xml",
+  webp: "image/webp",
+};
 
 function setStatus(message, isError = false) {
   statusText.textContent = message;
@@ -106,6 +117,211 @@ function sanitizeDocxFilename(filename) {
   }
 
   return `${stem}.docx`;
+}
+
+function filenameFromMarkdown(fileName) {
+  const stem = fileName.replace(/\.(md|markdown)$/i, "");
+  return sanitizeDocxFilename(stem || fileName);
+}
+
+function isMarkdownFile(file) {
+  return /\.(md|markdown)$/i.test(file.name) || file.type === "text/markdown";
+}
+
+function fileImportPath(file) {
+  return file.importPath || file.webkitRelativePath || file.name;
+}
+
+function normalizeImportPath(path) {
+  return decodeURIComponent(path)
+    .replace(/^<|>$/g, "")
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .split(/[?#]/)[0]
+    .toLowerCase();
+}
+
+function extensionForPath(path) {
+  const match = path.match(/\.([a-z0-9]+)$/i);
+  return match ? match[1].toLowerCase() : "";
+}
+
+function basenameForPath(path) {
+  return normalizeImportPath(path).split("/").pop() || "";
+}
+
+function isLocalImagePath(path) {
+  const normalized = normalizeImportPath(path);
+  if (!normalized || /^[a-z][a-z0-9+.-]*:/i.test(normalized) || normalized.startsWith("#")) {
+    return false;
+  }
+  return IMAGE_EXTENSIONS.has(extensionForPath(normalized));
+}
+
+function isImageFile(file) {
+  return IMAGE_EXTENSIONS.has(extensionForPath(file.name)) || file.type.startsWith("image/");
+}
+
+function findBundledFile(files, markdownPath) {
+  const normalizedPath = normalizeImportPath(markdownPath);
+  const pathExt = extensionForPath(normalizedPath);
+  const candidatePaths = [normalizedPath, basenameForPath(normalizedPath)];
+
+  if (pathExt === "svg") {
+    for (const replacementExt of ["png", "jpg", "jpeg", "webp"]) {
+      candidatePaths.push(normalizedPath.replace(/\.svg$/i, `.${replacementExt}`));
+      candidatePaths.push(basenameForPath(normalizedPath).replace(/\.svg$/i, `.${replacementExt}`));
+    }
+  }
+
+  for (const candidate of candidatePaths.filter(Boolean)) {
+    const match = files.find((file) => {
+      const importedPath = normalizeImportPath(fileImportPath(file));
+      return importedPath === candidate || importedPath.endsWith(`/${candidate}`);
+    });
+    if (match) {
+      return match;
+    }
+  }
+
+  return null;
+}
+
+function fileToDataUri(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () => {
+      const result = String(reader.result || "");
+      if (!result.startsWith("data:")) {
+        reject(new Error("文件读取结果不是 data URI。"));
+        return;
+      }
+      resolve(result);
+    });
+    reader.addEventListener("error", () => reject(reader.error || new Error("读取文件失败。")));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function embedBundledImages(markdownText, files) {
+  const imagePattern = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^)]*["'])?\)/g;
+  const replacements = [];
+  const missing = [];
+
+  for (const match of markdownText.matchAll(imagePattern)) {
+    const imagePath = match[2].trim();
+    if (!isLocalImagePath(imagePath)) {
+      continue;
+    }
+
+    const imageFile = findBundledFile(files, imagePath);
+    if (!imageFile || !isImageFile(imageFile)) {
+      missing.push(imagePath);
+      continue;
+    }
+
+    replacements.push({
+      from: match[0],
+      to: `![${match[1]}](${await fileToDataUri(imageFile)})`,
+    });
+  }
+
+  let convertedText = markdownText;
+  for (const replacement of replacements) {
+    convertedText = convertedText.replace(replacement.from, replacement.to);
+  }
+
+  return { convertedText, embeddedCount: replacements.length, missing };
+}
+
+function fileFromEntry(entry, pathPrefix = "") {
+  return new Promise((resolve, reject) => {
+    entry.file(
+      (file) => {
+        file.importPath = `${pathPrefix}${file.name}`;
+        resolve([file]);
+      },
+      reject
+    );
+  });
+}
+
+async function filesFromDirectoryEntry(entry, pathPrefix = "") {
+  const reader = entry.createReader();
+  const files = [];
+
+  async function readBatch() {
+    const entries = await new Promise((resolve, reject) => {
+      reader.readEntries(resolve, reject);
+    });
+    if (!entries.length) {
+      return;
+    }
+
+    for (const child of entries) {
+      if (child.isFile) {
+        files.push(...(await fileFromEntry(child, `${pathPrefix}${entry.name}/`)));
+      } else if (child.isDirectory) {
+        files.push(...(await filesFromDirectoryEntry(child, `${pathPrefix}${entry.name}/`)));
+      }
+    }
+
+    await readBatch();
+  }
+
+  await readBatch();
+  return files;
+}
+
+async function filesFromDataTransfer(dataTransfer) {
+  const items = Array.from(dataTransfer?.items || []);
+  if (!items.length || !items.some((item) => item.webkitGetAsEntry)) {
+    return Array.from(dataTransfer?.files || []);
+  }
+
+  const files = [];
+  for (const item of items) {
+    const entry = item.webkitGetAsEntry?.();
+    if (!entry) {
+      continue;
+    }
+    if (entry.isFile) {
+      files.push(...(await fileFromEntry(entry)));
+    } else if (entry.isDirectory) {
+      files.push(...(await filesFromDirectoryEntry(entry)));
+    }
+  }
+  return files;
+}
+
+async function loadMarkdownFiles(files) {
+  const allFiles = Array.from(files || []);
+  const markdownFile = allFiles.find(isMarkdownFile);
+
+  if (!markdownFile) {
+    setStatus("请选择或拖入 .md / .markdown 文件。", true);
+    return;
+  }
+
+  try {
+    const text = await markdownFile.text();
+    const { convertedText, embeddedCount, missing } = await embedBundledImages(text, allFiles);
+    sourceText.value = convertedText;
+    filenameInput.value = filenameFromMarkdown(markdownFile.name);
+
+    if (missing.length) {
+      setStatus(`已导入 ${markdownFile.name}；${missing.length} 个本地图片未随文件导入，导出时会缺图。`, true);
+    } else if (embeddedCount) {
+      setStatus(`已导入 ${markdownFile.name}，并内嵌 ${embeddedCount} 个图片。`);
+    } else {
+      setStatus(`已导入 ${markdownFile.name}`);
+    }
+
+    analyze();
+    sourceText.focus();
+  } catch (error) {
+    setStatus(`读取文件失败：${error.message}`, true);
+  }
 }
 
 async function analyze() {
@@ -446,6 +662,22 @@ async function convert() {
 sourceText.addEventListener("input", scheduleAnalyze);
 sourceText.addEventListener("paste", handlePaste);
 convertBtn.addEventListener("click", convert);
+mdFileInput.addEventListener("change", () => {
+  loadMarkdownFiles(mdFileInput.files);
+  mdFileInput.value = "";
+});
+fileDropZone.addEventListener("dragover", (event) => {
+  event.preventDefault();
+  fileDropZone.classList.add("drag-over");
+});
+fileDropZone.addEventListener("dragleave", () => {
+  fileDropZone.classList.remove("drag-over");
+});
+fileDropZone.addEventListener("drop", async (event) => {
+  event.preventDefault();
+  fileDropZone.classList.remove("drag-over");
+  loadMarkdownFiles(await filesFromDataTransfer(event.dataTransfer));
+});
 clearBtn.addEventListener("click", () => {
   sourceText.value = "";
   setStatus("");

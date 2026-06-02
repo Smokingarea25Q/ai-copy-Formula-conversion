@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AI 公式转 Word</title>
+    <link rel="stylesheet" href="/static/styles.css">
+  </head>
+  <body>
+    <main class="workspace">
+      <section class="editor-pane">
+        <div class="topbar">
+          <div>
+            <h1>AI 公式转 Word</h1>
+            <p>把含有 <code>$...$</code> 和 <code>$$...$$</code> 的 AI 回答导出为 Word 原生公式。</p>
+          </div>
+          <button id="sampleBtn" class="ghost-button" type="button">填入示例</button>
+        </div>
+
+        <div id="fileDropZone" class="drop-zone">
+          <div>
+            <strong>导入 Markdown 文件</strong>
+            <span>选择或拖入 `.md` 文件；如果文档引用本地图片，请同时拖入图片或 figures 文件夹。</span>
+          </div>
+          <label class="file-pick-button" for="mdFileInput">选择 .md 文件</label>
+          <input id="mdFileInput" class="visually-hidden" type="file" accept=".md,.markdown,.png,.jpg,.jpeg,.gif,.webp,.svg,text/markdown,text/plain,image/*" multiple>
+        </div>
+
+        <label class="input-label" for="sourceText">粘贴或导入内容</label>
+        <textarea id="sourceText" spellcheck="false" placeholder="例如：二次方程 $ax^2+bx+c=0$ 的解为 $$x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}$$"></textarea>
+
+        <div class="file-options">
+          <label class="filename-field" for="filenameInput">
+            <span>输出文件名</span>
+            <input id="filenameInput" type="text" value="ai-formulas-to-word.docx" autocomplete="off">
+          </label>
+        </div>
+
+        <div class="actions">
+          <button id="convertBtn" class="primary-button" type="button">导出 Word 文档</button>
+          <button id="clearBtn" class="ghost-button" type="button">清空</button>
+          <label class="toggle-option">
+            <input id="preserveBreaks" type="checkbox" checked>
+            <span>保留原文换行</span>
+          </label>
+          <span id="status" role="status"></span>
+        </div>
+      </section>
+
+      <aside class="side-pane">
+        <div class="metric-row">
+          <div>
+            <span class="metric-value" id="inlineCount">0</span>
+            <span class="metric-label">行内公式</span>
+          </div>
+          <div>
+            <span class="metric-value" id="blockCount">0</span>
+            <span class="metric-label">独立公式</span>
+          </div>
+        </div>
+
+        <div class="note">
+          <h2>适合处理</h2>
+          <p>ChatGPT、Gemini、DeepSeek、Claude 等回答中残留的 LaTeX 数学公式和段落结构。</p>
+        </div>
+
+        <div class="note">
+          <h2>导出结果</h2>
+          <p>生成的 `.docx` 可以直接用 Word 打开，公式会成为可编辑的 Word 公式对象，并保留原文段落。</p>
+        </div>
+
+        <div class="note compact">
+          <h2>小提醒</h2>
+          <p>如果原文里美元符号表示价格，请写成 `\$99`，避免被识别成公式。</p>
+        </div>
+      </aside>
+    </main>
+
+    <script src="/static/app.js?v=5"></script>
+  </body>
+</html>

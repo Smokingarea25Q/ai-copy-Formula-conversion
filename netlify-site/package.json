@@ -1,0 +1,15 @@
+{
+  "name": "ai-formulas-to-word-netlify",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "netlify dev",
+    "build": "echo \"No build step required\""
+  },
+  "devDependencies": {
+    "@netlify/functions": "^4.2.5"
+  },
+  "dependencies": {
+    "pandoc-wasm": "^1.0.1"
+  }
+}

@@ -16,6 +16,8 @@ PORT = 8765
 
 INLINE_MATH = re.compile(r"(?<!\\)\$(?!\$)(.+?)(?<!\\)\$", re.DOTALL)
 BLOCK_MATH = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL)
+BACKSLASH_INLINE_MATH = re.compile(r"\\\((.+?)\\\)", re.DOTALL)
+BACKSLASH_BLOCK_MATH = re.compile(r"\\\[(.+?)\\\]", re.DOTALL)
 FENCE_START = re.compile(r"^\s*(```|~~~)")
 LIST_ITEM = re.compile(r"^\s*(?:[-+*]\s+|\d+[.)]\s+)")
 STRUCTURAL_LINE = re.compile(
@@ -47,12 +49,15 @@ RESERVED_FILENAMES = {
     "LPT9",
 }
 DEFAULT_FILENAME = "ai-formulas-to-word.docx"
+DISPLAY_MATH_DELIMITERS = {"$$", r"\[", r"\]"}
 
 
 def count_math(text: str) -> dict[str, int]:
+    without_block_math = BACKSLASH_BLOCK_MATH.sub("", BLOCK_MATH.sub("", text))
     return {
-        "block": len(BLOCK_MATH.findall(text)),
-        "inline": len(INLINE_MATH.findall(BLOCK_MATH.sub("", text))),
+        "block": len(BLOCK_MATH.findall(text)) + len(BACKSLASH_BLOCK_MATH.findall(text)),
+        "inline": len(INLINE_MATH.findall(without_block_math))
+        + len(BACKSLASH_INLINE_MATH.findall(without_block_math)),
     }
 
 
@@ -125,6 +130,10 @@ def preserve_source_paragraphs(text: str) -> str:
 
         if stripped == "$$":
             in_display_math = not in_display_math
+        elif stripped == r"\[":
+            in_display_math = True
+        elif stripped == r"\]":
+            in_display_math = False
 
         if (
             in_fence
@@ -133,8 +142,8 @@ def preserve_source_paragraphs(text: str) -> str:
             or not next_stripped
             or starts_fence
             or FENCE_START.match(next_line)
-            or stripped == "$$"
-            or next_stripped == "$$"
+            or stripped in DISPLAY_MATH_DELIMITERS
+            or next_stripped in DISPLAY_MATH_DELIMITERS
             or is_structural_line(line)
             or is_structural_line(next_line)
         ):
